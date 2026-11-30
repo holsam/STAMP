@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 # Import internal STAMP objects
-from stamp.classify.average import WeightedAverage
+from stamp.classify.average import WeightedAverage, aligned_terms
 from stamp.classify.match import Alignment, align_to_reference, reference_bank
 from stamp.classify.search import SearchSpace
 from stamp.classify.store import ParticleStore
@@ -96,15 +96,23 @@ def hard_assign(scores: Scores, space: SearchSpace) -> Assignment:
     margin = ordered[-1] - ordered[-2] if len(ordered) > 1 else ordered[-1]
     return Assignment(labels, scores.cc[labels, columns], margin, space.rotations[scores.rotation_index[labels, columns]], scores.shift[labels, columns, :])
 
-# rebuild_references: coverage-corrected average of each label's members at their poses
+# rebuild_references: coverage-corrected average of each label's members at their poses, aligning each batch once and splitting the sums by label
 def rebuild_references(store: ParticleStore, labels: np.ndarray, rotations: np.ndarray, shifts: np.ndarray, n_refs: int, *, min_members: int = 3, batch_size: int = 256, threads: int = 1) -> list[np.ndarray | None]:
     accumulators = {k: WeightedAverage(store.volumes.box_voxels) for k in range(n_refs) if (labels == k).sum() >= min_members}
+    wanted = np.isin(labels, list(accumulators))
+    if not wanted.any():
+        return [None] * n_refs
     for indices, volumes, wedges in store.batches(batch_size):
         indices = np.array(indices)
+        keep = wanted[indices]
+        if not keep.any():
+            continue
+        rows = indices[keep]
+        spectra, coverage = aligned_terms(volumes[keep], wedges[keep], rotations[rows], shifts[rows], threads=threads)
         for k, accumulator in accumulators.items():
-            chosen = labels[indices] == k
+            chosen = labels[rows] == k
             if chosen.any():
-                accumulator.add(volumes[chosen], wedges[chosen], rotations[indices[chosen]], shifts[indices[chosen]], threads=threads)
+                accumulator.add_terms(spectra[chosen], coverage[chosen])
     return [accumulators[k].result() if k in accumulators else None for k in range(n_refs)]
 
 # refine_reference: grow a reference from a single seed particle by iterated alignment of the members and re-averaging

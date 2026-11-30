@@ -30,6 +30,21 @@ def write_class_averages(
         written.append(path)
     return written
 
+# aligned_terms: each particle with its shift and rotation undone, as its centred spectrum and its rotated centred wedge, computed once per batch on all threads and shared by every accumulator
+def aligned_terms(particles: np.ndarray, wedges: np.ndarray, rotations: np.ndarray, shifts: np.ndarray, *, threads: int = 1) -> tuple[np.ndarray, np.ndarray]:
+    box_voxels = particles.shape[1]
+    if not len(particles):
+        return np.zeros((0, *(box_voxels,) * 3), dtype=np.complex64), np.zeros((0, *(box_voxels,) * 3), dtype=np.float32)
+
+    # _one: aligned spectrum and coverage of one particle
+    def _one(i: int) -> tuple[np.ndarray, np.ndarray]:
+        aligned = rotate_density(np.roll(particles[i], -np.round(shifts[i]).astype(int), axis=(0, 1, 2)), rotations[i].T)
+        coverage = rotate_density(np.fft.fftshift(wedges[i]), rotations[i].T)    # fftshift puts Fourier origin on voxel the rotation turns about
+        return np.fft.fftshift(sfft.fftn(aligned)), coverage
+
+    pairs = thread_map(_one, range(len(particles)), threads)
+    return np.stack([p[0] for p in pairs]), np.stack([p[1] for p in pairs])
+
 # WeightedAverage: running Fourier-space sum of aligned particles and of their rotated wedge coverage, so averages can be built from batches
 class WeightedAverage:
     def __init__(self, box_voxels: int) -> None:
@@ -37,21 +52,16 @@ class WeightedAverage:
         self.coverage = np.zeros((box_voxels,) * 3)
         self.count = 0
 
-    # add: undo each particle's shift and rotation, then accumulate its spectrum and rotated wedge, with threads each summing a slice of the batch before the partial sums are combined
+    # add: undo each particle's shift and rotation, then accumulate its spectrum and rotated wedge
     def add(self, particles: np.ndarray, wedges: np.ndarray, rotations: np.ndarray, shifts: np.ndarray, *, threads: int = 1) -> None:
-        # _slice: partial sums over some of the batch, so no two threads touch the same array
-        def _slice(indices: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-            total = np.zeros_like(self.total)
-            coverage = np.zeros_like(self.coverage)
-            for i in indices:
-                aligned = rotate_density(np.roll(particles[i], -np.round(shifts[i]).astype(int), axis=(0, 1, 2)), rotations[i].T)
-                total += np.fft.fftshift(sfft.fftn(aligned))
-                coverage += rotate_density(np.fft.fftshift(wedges[i]), rotations[i].T)   # fftshift puts the Fourier origin on the voxel the rotation turns about
-            return total, coverage
-        for total, coverage in thread_map(_slice, np.array_split(np.arange(len(particles)), max(threads, 1)), threads):
-            self.total += total
-            self.coverage += coverage
-        self.count += len(particles)
+        self.add_terms(*aligned_terms(particles, wedges, rotations, shifts, threads=threads))
+
+    # add_terms: accumulate spectra and coverage already produced by aligned_terms
+    def add_terms(self, spectra: np.ndarray, coverage: np.ndarray) -> None:
+        for spectrum, covered in zip(spectra, coverage):     # in order, so sum does not depend on array alignment
+            self.total += spectrum
+            self.coverage += covered
+        self.count += len(spectra)
 
     # result: coverage-corrected average, unobserved directions are filled by particles
     def result(self, *, eps: float = 0.05) -> np.ndarray:
