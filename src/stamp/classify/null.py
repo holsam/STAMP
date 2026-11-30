@@ -27,9 +27,10 @@ def null_threshold(store: ParticleStore, references: list[np.ndarray], space: Se
 # null_bar: acceptance bar for a reference's half-split agreement, null mean plus sigmas null standard deviations over repeats of size aligned to the reference the same way
 def null_bar(store: ParticleStore, reference: np.ndarray, space: SearchSpace, size: int, *, sigmas: float, repeats: int = 8, seed: int = 0, threads: int = 1) -> float:
     rng = np.random.default_rng(seed)
+    bank = reference_bank(reference, space.rotations, threads=threads)
     scores = []
     for _ in range(repeats):
         fake, wedges = null_particles(store, size, rng)
-        alignment = align_to_reference(fake, wedges, reference, space, threads=threads)
+        alignment = align_to_reference(fake, wedges, reference, space, threads=threads, bank=bank)
         scores.append(half_split_ceilings([(list(range(len(fake))), fake, wedges)], np.zeros(len(fake), dtype=int), space.rotations[alignment.rotation_index], alignment.shift.astype(float), space, 1, fake.shape[1], seed=int(rng.integers(1 << 30)))[0])
     return float(np.mean(scores) + sigmas * np.std(scores, ddof=1))

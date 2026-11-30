@@ -19,7 +19,7 @@ from stamp.utils.rotation import quaternion_from_reference_to, quaternion_to_mat
 from stamp.classify.features import azimuthal_magnitudes, build_feature_matrix, cylindrical_bins, rotational_average
 from stamp.classify.frames import azimuth_degrees, azimuth_matrix, flip_matrix, rotate_density, rotation_to_quaternion
 from stamp.classify.halves import express_in_frame_of_a, run_polish_by_half
-from stamp.classify.match import align_to_reference, rank_rotations, wedge_filter
+from stamp.classify.match import align_to_reference, half_wedges, rank_rotations, reference_bank, wedge_filter
 from stamp.classify.merge import half_split_ceilings, merge_groups, pair_thresholds, pairwise_similarity
 from stamp.classify.null import null_bar, null_threshold
 from stamp.classify.polish import PolishConfig, run_polish
@@ -700,21 +700,33 @@ class TestHalves:
 
 # TestMatch: class containing unit tests for prior-aware particle alignment to reference
 class TestMatch:
-    # test_rank_rotations_matches_masked_bank: the shared-bank score equals the brute-force score against a bank masked with each particle's own wedge
+    # test_rank_rotations_matches_masked_bank: shared-bank score equals brute-force score against a bank masked with each particle's own wedge
     def test_rank_rotations_matches_masked_bank(self) -> None:
         rng = np.random.default_rng(0)
         reference = asymmetric_object(_BOX, 1)
         space = search_space(OrientationPrior.NORMAL, _BOX, angular_step_degrees=60.0)
-        bank = rotated_bank(reference, space.rotations)
+        bank = reference_bank(reference, space.rotations)
         orientations = [_random_orientation(rng) for _ in range(3)]
         wedges = np.stack([box_wedge(_BOX, o, 60.0, 90.0) for o in orientations])
         particles = np.stack([apply_wedge(rng.normal(size=(_BOX,) * 3), w) for w in wedges])
-        fast, _norms = rank_rotations(wedge_filter(particles, wedges), wedges, bank, _BOX)
+        fast, _norms = rank_rotations(wedge_filter(particles, wedges), wedges, bank)
         for i, wedge in enumerate(wedges):
-            for r, rotated in enumerate(bank):
+            for r, rotated in enumerate(bank.cubes):
                 masked = apply_wedge(rotated.reshape((_BOX,) * 3), wedge).ravel()
                 expected = (particles[i].ravel() @ masked) / (np.linalg.norm(particles[i]) * np.linalg.norm(masked))
                 assert abs(fast[i, r] - expected) < 1e-3
+
+    # test_reference_bank_power_matches_full_spectrum: wedge-weighted half-spectrum power equals the full-spectrum sum (odd boxes, the only ones classify uses)
+    @pytest.mark.parametrize('box', [_BOX, _BOX + 2])
+    def test_reference_bank_power_matches_full_spectrum(self, box: int) -> None:
+        rng = np.random.default_rng(1)
+        reference = rng.normal(size=(box,) * 3).astype(np.float32)
+        space = search_space(OrientationPrior.NORMAL, box, angular_step_degrees=90.0)
+        bank = reference_bank(reference, space.rotations)
+        wedge = box_wedge(box, _random_orientation(rng), 60.0, 90.0)
+        for cube, power in zip(bank.cubes, bank.power):
+            full = float((np.abs(np.fft.fftn(cube.reshape((box,) * 3))) ** 2 * wedge).sum())
+            assert np.isclose(float(half_wedges(wedge).ravel() @ power), full, rtol=1e-4)
 
     # test_normal_prior_recovers_azimuth: azimuth error against known rotation, with a different wedge per particle and small shifts
     def test_normal_prior_recovers_azimuth(self) -> None:

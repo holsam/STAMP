@@ -10,8 +10,8 @@ from pathlib import Path
 
 # Import internal STAMP objects
 from stamp.classify.average import WeightedAverage
-from stamp.classify.match import Alignment, align_to_reference
-from stamp.classify.search import SearchSpace, rotated_bank
+from stamp.classify.match import Alignment, align_to_reference, reference_bank
+from stamp.classify.search import SearchSpace
 from stamp.classify.store import ParticleStore
 from stamp.utils.checkpoint import atomic_save_npz
 from stamp.utils.log import log
@@ -71,7 +71,7 @@ def align_store(
             log.info(f'Resuming {label}: {int(done.sum())}/{n} particles already aligned')
     pending = [chunk for chunk in store.volumes.batch_indices(batch_size) if not done[chunk].all()]
     if pending:
-        bank = rotated_bank(reference, space.rotations, threads=threads)
+        bank = reference_bank(reference, space.rotations, threads=threads)
         report_every = max(1, len(pending) // 10)
         for number, chunk in enumerate(pending, 1):
             volumes, wedges = store.load(chunk)
