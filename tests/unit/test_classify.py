@@ -3,7 +3,7 @@ STAMP: unit tests for subvolume extraction, feature classification, and clusteri
 '''
 
 # Import external dependencies
-import mrcfile, numpy as np, pytest
+import mrcfile, numpy as np, pytest. scipy.fft as sfft
 from pathlib import Path
 from scipy.ndimage import gaussian_filter, rotate
 from scipy.spatial.transform import Rotation
@@ -19,7 +19,7 @@ from stamp.utils.rotation import quaternion_from_reference_to, quaternion_to_mat
 from stamp.classify.features import azimuthal_magnitudes, build_feature_matrix, cylindrical_bins, rotational_average
 from stamp.classify.frames import azimuth_degrees, azimuth_matrix, flip_matrix, rotate_density, rotation_to_quaternion
 from stamp.classify.halves import express_in_frame_of_a, run_polish_by_half
-from stamp.classify.match import align_to_reference, half_wedges, rank_rotations, reference_bank, wedge_filter
+from stamp.classify.match import align_to_reference, half_wedges, rank_rotations, reference_bank, shift_phases, wedge_filter, windowed_correlation
 from stamp.classify.merge import half_split_ceilings, merge_groups, pair_thresholds, pairwise_similarity
 from stamp.classify.null import null_bar, null_threshold
 from stamp.classify.polish import PolishConfig, run_polish
@@ -727,6 +727,20 @@ class TestMatch:
         for cube, power in zip(bank.cubes, bank.power):
             full = float((np.abs(np.fft.fftn(cube.reshape((box,) * 3))) ** 2 * wedge).sum())
             assert np.isclose(float(half_wedges(wedge).ravel() @ power), full, rtol=1e-4)
+
+    # test_windowed_correlation_matches_inverse_fft: the separable partial DFT equals the inverse FFT read at the shift window, for odd and even boxes and an anisotropic window
+    @pytest.mark.parametrize('box', [14, 15])
+    def test_windowed_correlation_matches_inverse_fft(self, box: int) -> None:
+        rng = np.random.default_rng(2)
+        max_shift = (2, 2, 4)
+        particles = sfft.rfftn(rng.normal(size=(4, box, box, box)).astype(np.float32), axes=(1, 2, 3))
+        references = sfft.rfftn(rng.normal(size=(3, box, box, box)).astype(np.float32), axes=(1, 2, 3))
+        cross = (particles[:, None] * np.conj(references)[None]).reshape(-1, box, box, box // 2 + 1)
+        fast = windowed_correlation(cross, shift_phases(box, max_shift))
+        full = sfft.irfftn(cross, s=(box,) * 3, axes=(1, 2, 3))
+        windows = [np.arange(-m, m + 1) % box for m in max_shift]
+        slow = full[:, windows[0][:, None, None], windows[1][None, :, None], windows[2][None, None, :]]
+        assert np.allclose(fast, slow, atol=1e-4 * np.abs(slow).max())
 
     # test_normal_prior_recovers_azimuth: azimuth error against known rotation, with a different wedge per particle and small shifts
     def test_normal_prior_recovers_azimuth(self) -> None:
