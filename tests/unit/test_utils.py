@@ -449,6 +449,24 @@ class TestLog:
         configure_logging(directory=tmp_path, mode='overwrite', quiet=0, verbosity=0)
         assert 'existing content' not in log_path.read_text()
 
+    # test_progress_overwrites_one_line_and_clears_for_other_messages: PROGRESS records redraw in place, any other record clears the bar first
+    def test_progress_overwrites_one_line_and_clears_for_other_messages(self, monkeypatch, capsys):
+        from types import SimpleNamespace
+        from stamp.utils.log import _ProgressLine
+
+        class _Message(str):
+            def __new__(cls, text: str, level: str, bar: bool = False):
+                obj = super().__new__(cls, text)
+                obj.record = {'level': SimpleNamespace(name=level), 'extra': {'bar': bar}}
+                return obj
+
+        bar = _ProgressLine()
+        bar.write(_Message('a 1/3\n', 'PROGRESS', bar=True))
+        bar.write(_Message('a 2/3\n', 'PROGRESS', bar=True))
+        bar.write(_Message('warn\n', 'WARNING'))
+        bar.close()
+        assert capsys.readouterr().err == '\r\x1b[2Ka 1/3\r\x1b[2Ka 2/3\r\x1b[2Kwarn\n'
+
 class TestParallel:
     def test_sequential_default_matches_map(self):
         assert sorted(run_parallel([1, 2, 3], _square, max_workers=1, label='sq')) == [1, 4, 9]

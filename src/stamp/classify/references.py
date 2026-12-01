@@ -107,7 +107,7 @@ def align_store_many(
                         p.done[chunk] = True
                     finished[0] += 1
                     if finished[0] % report_every == 0 or finished[0] == len(pending):
-                        log.progress(f'{label}: {int(min(p.done.sum() for p in progress))}/{n} complete')
+                        log.bar(f'{label}: {int(min(p.done.sum() for p in progress))}/{n} complete')
                         for p in progress:
                             _save_partial_alignment(p.checkpoint, p.digest, p.rotation_index, p.shift, p.cc, p.done)
 

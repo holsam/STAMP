@@ -71,7 +71,7 @@ def run_parallel[T, R](
             results.append(result)
         reported_index = progress_offset + index
         if reported_index % report_every == 0 or reported_index == report_total:
-            log.progress(f'{label}: {reported_index}/{report_total} complete')
+            log.bar(f'{label}: {reported_index}/{report_total} complete')
 
     if max_workers <= 1 or total == 1:
         for index, item in enumerate(items, start=1):
