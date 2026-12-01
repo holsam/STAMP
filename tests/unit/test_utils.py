@@ -214,6 +214,17 @@ class TestIo:
             names = set(tar.getnames())
         assert names == {'raw', 'raw/a.txt', 'raw/b.txt'}
 
+    def test_cleanup_raw_excludes_named_directories(self, tmp_path):
+        directory = tmp_path / 'raw' / 'normal'
+        (directory / 'working').mkdir(parents=True)
+        (directory / 'working' / 'big.npy').write_text('cache')
+        (directory / 'polish.npz').write_text('keep')
+        archive_path = io_utils.cleanup_raw(tmp_path, keep_raw=False, label='test', exclude=('working',), compresslevel=1)
+        import tarfile
+        with tarfile.open(archive_path) as tar:
+            names = set(tar.getnames())
+        assert names == {'raw', 'raw/normal', 'raw/normal/polish.npz'}
+
     # test_manifests_without_a_segmentation_directory: every raw tomogram gets a manifest with no segmentation
     def test_manifests_without_a_segmentation_directory(self, tmp_path: Path) -> None:
         for name in ('t0', 't1'):

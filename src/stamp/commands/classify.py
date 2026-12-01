@@ -152,7 +152,7 @@ def classify_particle_set(
     assignments_path = output_dir / 'class_assignments.json'
     assignments_path.write_text(json.dumps([a.model_dump() for a in assignments], indent=2))
 
-    cleanup_raw(output_dir, keep_raw=keep_raw, label='raw classify output')
+    cleanup_raw(output_dir, keep_raw=keep_raw, label='raw classify output', exclude=('working',), compresslevel=1)     # working stores are rebuilt from subvolumes; float data gains little from heavy gzip
 
     write_sidecar(
         output_dir,
