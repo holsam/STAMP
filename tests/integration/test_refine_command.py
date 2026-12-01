@@ -214,7 +214,7 @@ class TestRefinePrepareFromStream:
             args = ['-d', str(tmp_path), 'stream', 'append', str(picks), '-r', str(raw_dir / f'{tomogram_id}.mrc'), '-s', str(seg_dir / f'{tomogram_id}.mrc'), '--out-dir', str(tmp_path), '--voxel-size-a', '10.0', '--box-length-a', '150', *small_decoys]
             assert cli.invoke(stamp_app, args).exit_code == 0
         assert cli.invoke(stamp_app, ['-d', str(tmp_path), 'stream', 'finalise', '--out-dir', str(tmp_path)]).exit_code == 0
-        assert cli.invoke(stamp_app, ['-d', str(tmp_path), 'stream', 'classify', '--out-dir', str(tmp_path), '--method', 'kmeans', '--n-clusters', '2', '--min-cluster-size', '2', '--seed', '0', '--no-plots', '--no-strict-halfset-independence']).exit_code == 0
+        assert cli.invoke(stamp_app, ['-d', str(tmp_path), 'classify', str(tmp_path), '--method', 'kmeans', '--n-clusters', '2', '--min-cluster-size', '2', '--seed', '0', '--no-plots', '--no-strict-halfset-independence']).exit_code == 0
         assignments = stream / 'classify' / 'real' / 'class_assignments.json'
         cluster = sorted({row['cluster_id'] for row in json.loads(assignments.read_text())})[0]
         identification = tmp_path / 'identification.json'
