@@ -7,6 +7,8 @@ import json, os, numpy as np
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from threadpoolctl import threadpool_limits
+from typing import Any
 
 # Import internal STAMP objects
 from stamp.classify.cluster import ClusteringConfig, ClusteringResult
@@ -106,8 +108,13 @@ def build_group_settings(
         tilt_max_degrees=tilt_max_degrees, tilt_axis_degrees=tilt_axis_degrees, n_workers=n_workers,
     )
 
-# classify_particle_set: classify every prior group of a particle set and write assignments, sidecar and plots
-def classify_particle_set(
+# classify_particle_set: classify every prior group of a particle set and write assignments, sidecar and plots, with BLAS/OpenMP pools capped at n_workers
+def classify_particle_set(particle_set: ParticleSet, settings: GroupSettings, output_dir: Path, **kwargs: Any) -> None:
+    with threadpool_limits(limits=settings.n_workers):     # BLAS reads OMP_NUM_THREADS only at import, so set the pools directly
+        _classify_particle_set(particle_set, settings, output_dir, **kwargs)
+
+# _classify_particle_set: body of classify_particle_set
+def _classify_particle_set(
     particle_set: ParticleSet,
     settings: GroupSettings,
     output_dir: Path,

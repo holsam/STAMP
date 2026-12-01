@@ -7,6 +7,8 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
 from functools import partial
+from pathlib import Path
+from threadpoolctl import threadpool_limits
 from typing import TypeVar
 
 # Import internal STAMP objects
@@ -17,10 +19,15 @@ T = TypeVar('T')
 # R: worker result type for worker helpers
 R = TypeVar('R')
 
-# _new_pool: process pool with worker logging
+# _init_worker: worker logging plus one BLAS/OpenMP thread per worker, since the pool itself supplies the parallelism
+def _init_worker(level_name: str, log_path: Path | None) -> None:
+    threadpool_limits(limits=1)
+    init_worker_logging(level_name, log_path)
+
+# _new_pool: process pool with worker logging and single-threaded BLAS
 def _new_pool(max_workers: int) -> ProcessPoolExecutor:
     level_name, log_path = get_worker_log_config()
-    return ProcessPoolExecutor(max_workers=max_workers, initializer=init_worker_logging, initargs=(level_name, log_path))
+    return ProcessPoolExecutor(max_workers=max_workers, initializer=_init_worker, initargs=(level_name, log_path))
 
 # worker_pool: pooled executor when max_workers > 1, else no-op context
 def worker_pool(max_workers: int) -> ProcessPoolExecutor | nullcontext:

@@ -33,6 +33,11 @@ def _particle(particle_id: str, half_set: HalfSet) -> Particle:
 def _square(x: int) -> int:
     return x * x
 
+# _blas_threads: largest BLAS/OpenMP pool size seen in this process
+def _blas_threads(_: int) -> int:
+    from threadpoolctl import threadpool_info
+    return max((pool['num_threads'] for pool in threadpool_info()), default=1)
+
 # _fail_on_three: raises error for one item
 def _fail_on_three(x: int) -> int:
     if x == 3:
@@ -251,6 +256,13 @@ class TestIo:
         manifests = manifests_utils.load_tomogram_manifests(None, tmp_path, None)
         assert sorted(m.tomogram_id for m in manifests) == ['t0', 't1']
         assert all(m.segmentation_path is None and m.voxel_size_angstrom == 7.0 for m in manifests)
+
+    # test_pool_workers_run_single_threaded_blas: process pool workers see one BLAS thread whatever the parent allows
+    def test_pool_workers_run_single_threaded_blas(self):
+        from stamp.utils.parallel import worker_pool
+        with worker_pool(2) as pool:
+            counts = list(pool.map(_blas_threads, range(2)))
+        assert counts == [1, 1]
 
 class TestIoMatchByStem:
     def test_exact_match(self) -> None:

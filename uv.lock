@@ -933,6 +933,7 @@ dependencies = [
     { name = "scikit-learn" },
     { name = "scipy" },
     { name = "starfile" },
+    { name = "threadpoolctl" },
     { name = "tomli-w" },
     { name = "typer" },
 ]
@@ -965,6 +966,7 @@ requires-dist = [
     { name = "scikit-learn", specifier = ">=1.9.0" },
     { name = "scipy", specifier = ">=1.18.1" },
     { name = "starfile", specifier = ">=0.5.13" },
+    { name = "threadpoolctl", specifier = ">=3.6.0" },
     { name = "tomli-w", specifier = ">=1.2.0" },
     { name = "typer", specifier = ">=0.27.1" },
 ]
