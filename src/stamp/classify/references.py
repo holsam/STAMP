@@ -14,10 +14,10 @@ from stamp.classify.average import WeightedAverage, aligned_terms
 from stamp.classify.match import Alignment, align_filtered, filter_spectra, reference_bank
 from stamp.classify.search import SearchSpace
 from stamp.classify.store import ParticleStore
-from stamp.utils.backend import device_count, device_map, xp
+from stamp.utils.backend import device_count, device_map, on_gpu, xp
 from stamp.utils.checkpoint import atomic_save_npz
 from stamp.utils.log import log
-from stamp.utils.parallel import prefetch
+from stamp.utils.parallel import prefetch, run_parallel_ordered
 
 # Scores: every particle aligned to every reference, first axis is the reference
 @dataclass(frozen=True)
@@ -133,12 +133,53 @@ def hard_assign(scores: Scores, space: SearchSpace) -> Assignment:
     margin = ordered[-1] - ordered[-2] if len(ordered) > 1 else ordered[-1]
     return Assignment(labels, scores.cc[labels, columns], margin, space.rotations[scores.rotation_index[labels, columns]], scores.shift[labels, columns, :])
 
-# rebuild_references: coverage-corrected average of each label's members at their poses, aligning each batch once and splitting the sums by label
-def rebuild_references(store: ParticleStore, labels: np.ndarray, rotations: np.ndarray, shifts: np.ndarray, n_refs: int, *, min_members: int = 3, batch_size: int = 256, threads: int = 1) -> list[np.ndarray | None]:
+# _AveragePart: some tomograms' particles to average in a worker process, with a store view that carries no open mmaps
+@dataclass(frozen=True)
+class _AveragePart:
+    store: ParticleStore
+    labels: np.ndarray
+    rotations: np.ndarray
+    shifts: np.ndarray
+    n_refs: int
+
+# _average_part: per-label Fourier sums of one part, (total, coverage, count) per label
+def _average_part(part: _AveragePart) -> list[tuple[np.ndarray, np.ndarray, int]]:
+    sums = [WeightedAverage(part.store.volumes.box_voxels) for _ in range(part.n_refs)]
+    for indices, volumes, wedges in prefetch(part.store.batches()):
+        indices = np.array(indices)
+        keep = part.labels[indices] >= 0
+        if not keep.any():
+            continue
+        rows = indices[keep]
+        spectra, coverage = aligned_terms(volumes[keep], wedges[keep], part.rotations[rows], part.shifts[rows])
+        for k, accumulator in enumerate(sums):
+            chosen = part.labels[rows] == k
+            if chosen.any():
+                accumulator.add_terms(spectra[chosen], coverage[chosen])
+    return [(s.total, s.coverage, s.count) for s in sums]
+
+# _rebuild_in_processes: rebuild_references with tomograms split across worker processes, each reading its own files, then additive Fourier sums reduced
+def _rebuild_in_processes(store: ParticleStore, labels: np.ndarray, rotations: np.ndarray, shifts: np.ndarray, n_refs: int, accumulators: dict[int, WeightedAverage], processes: int) -> None:
+    wanted = np.where(np.isin(labels, list(accumulators)), labels, -1)
+    tomograms = list(store.volumes.indices_by_tomogram().values())
+    groups = [[i for indices in tomograms[start::processes] for i in indices] for start in range(min(processes, len(tomograms)))]
+    parts = [_AveragePart(store.take(group), wanted[group], rotations[group], shifts[group], n_refs) for group in groups]
+    for result in run_parallel_ordered(parts, _average_part, max_workers=processes, label='class-averages'):
+        for k, accumulator in accumulators.items():
+            total, coverage, count = result[k]
+            accumulator.total += total
+            accumulator.coverage += coverage
+            accumulator.count += count
+
+# rebuild_references: coverage-corrected average of each label's members at their poses, aligning each batch once and splitting the sums by label (processes > 1 splits tomograms across worker processes on CPU)
+def rebuild_references(store: ParticleStore, labels: np.ndarray, rotations: np.ndarray, shifts: np.ndarray, n_refs: int, *, min_members: int = 3, batch_size: int = 256, threads: int = 1, processes: int = 1) -> list[np.ndarray | None]:
     accumulators = {k: WeightedAverage(store.volumes.box_voxels) for k in range(n_refs) if (labels == k).sum() >= min_members}
     wanted = np.isin(labels, list(accumulators))
     if not wanted.any():
         return [None] * n_refs
+    if processes > 1 and not on_gpu():
+        _rebuild_in_processes(store, labels, rotations, shifts, n_refs, accumulators, processes)
+        return [accumulators[k].result() if k in accumulators else None for k in range(n_refs)]
     for indices, volumes, wedges in prefetch(store.batches(batch_size)):
         indices = np.array(indices)
         keep = wanted[indices]

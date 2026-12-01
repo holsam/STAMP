@@ -1067,6 +1067,14 @@ class TestReferences:
             assert np.array_equal(result.rotation_index, alone.rotation_index) and np.array_equal(result.shift, alone.shift)
             assert np.allclose(result.cc, alone.cc)
 
+    # test_rebuild_in_processes_matches_serial: tomograms split across worker processes give the same averages as one pass
+    def test_rebuild_in_processes_matches_serial(self, tmp_path: Path) -> None:
+        objects = [asymmetric_object(_REF_BOX, 1), asymmetric_object(_REF_BOX, 2)]
+        data = synthetic_set(tmp_path, objects, OrientationPrior.NORMAL, 20, seed=6)
+        serial = rebuild_references(data.store, data.labels, data.rotations, data.shifts, 2, min_members=1)
+        split = rebuild_references(data.store, data.labels, data.rotations, data.shifts, 2, min_members=1, processes=2)
+        assert all(np.allclose(a, b, atol=1e-5) for a, b in zip(serial, split))
+
 # TestSearch: class containing unit tests for per-prior alignment search space
 class TestSearch:
     # test_normal_space_is_z_rolls: 36 proper rotations about z at a 10 degree step, no polarity flips

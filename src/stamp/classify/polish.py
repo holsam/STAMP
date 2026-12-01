@@ -168,5 +168,5 @@ def _resume(checkpoint_dir: Path | None, seed_labels: np.ndarray, config: Polish
 # posed_class_averages: coverage-corrected average per cluster id from particles at their polish poses
 def posed_class_averages(store: ParticleStore, labels: np.ndarray, rotations: np.ndarray, shifts: np.ndarray, prior: OrientationPrior, *, threads: int = 1) -> dict[str, tuple[np.ndarray, int]]:
     n_labels = int(labels.max()) + 1 if (labels >= 0).any() else 0
-    averages = rebuild_references(store, labels, rotations, shifts, n_labels, min_members=1, threads=threads)
+    averages = rebuild_references(store, labels, rotations, shifts, n_labels, min_members=1, threads=threads, processes=threads)     # box-37 reads dominate, so one reader process per worker
     return {label_to_cluster_id(k, prior): (average, int((labels == k).sum())) for k, average in enumerate(averages) if average is not None}
