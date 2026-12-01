@@ -123,6 +123,23 @@ class TestSplitHalfSet:
         assert half_set_indices(particles) == {HalfSet.A: [0, 2], HalfSet.B: [1]}
         assert half_set_indices([]) == {HalfSet.A: [], HalfSet.B: []}
 
+class TestGpuBackend:
+    # test_assigned_gpus_reads_visible_devices_then_slurm: CUDA_VISIBLE_DEVICES wins, an empty value means none, Slurm is a fallback
+    def test_assigned_gpus_reads_visible_devices_then_slurm(self, monkeypatch):
+        from stamp.utils import gpu
+        monkeypatch.setenv('CUDA_VISIBLE_DEVICES', '0,1,-1,2')
+        assert gpu.assigned_gpus() == ['0', '1']
+        monkeypatch.setenv('CUDA_VISIBLE_DEVICES', '')
+        assert gpu.assigned_gpus() == []
+        monkeypatch.delenv('CUDA_VISIBLE_DEVICES')
+        monkeypatch.setenv('SLURM_JOB_GPUS', '2,3')
+        assert gpu.assigned_gpus() == ['2', '3']
+
+    # test_device_map_keeps_item_order_on_cpu: the CPU path is a plain ordered map
+    def test_device_map_keeps_item_order_on_cpu(self):
+        from stamp.utils.backend import device_map
+        assert device_map(lambda x: x * 2, [3, 1, 2]) == [6, 2, 4]
+
 class TestIo:
     def test_resolve_commit_reads_git_head(self):
         assert prov_utils.resolve_stamp_commit() != 'unknown'
