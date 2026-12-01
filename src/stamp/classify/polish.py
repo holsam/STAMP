@@ -17,6 +17,7 @@ from stamp.classify.search import SearchSpace, search_space
 from stamp.classify.store import ParticleStore
 from stamp.schemas.particles import OrientationPrior
 from stamp.utils.checkpoint import atomic_save_npz
+from stamp.utils.backend import device_map
 from stamp.utils.errors import StampPipelineError
 from stamp.utils.log import log
 
@@ -64,7 +65,7 @@ def run_polish(store: ParticleStore, embedding: np.ndarray, seed_labels: np.ndar
         if not seeds:
             raise StampPipelineError(f'no seed cluster has at least {config.min_seed_size} particles')
         log.progress(f'Building {len(seeds)} seed reference(s)')
-        references = [seed_reference(store, embedding, np.where(seed_labels == k)[0], space, threads=config.threads) for k in seeds]
+        references = device_map(lambda k: seed_reference(store.take(range(len(store))), embedding, np.where(seed_labels == k)[0], space, threads=config.threads), seeds)    # own store view per device thread
         _save(checkpoint_dir, 'seeds', seed_labels, references)
     for round_number in range(first_round, config.n_polish_rounds):
         log.progress(f'Polish round {round_number + 1}/{config.n_polish_rounds}: {len(references)} reference(s)')

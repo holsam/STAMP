@@ -6,7 +6,7 @@ STAMP: label-free null for reference agreement and particle rejection, from phas
 import numpy as np
 
 # Import internal STAMP objects
-from stamp.classify.match import align_to_reference
+from stamp.classify.match import align_to_reference, reference_bank
 from stamp.classify.merge import half_split_ceilings
 from stamp.classify.search import SearchSpace
 from stamp.classify.store import ParticleStore

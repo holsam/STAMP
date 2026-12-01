@@ -4,12 +4,12 @@ STAMP: wedge-aware alignment of particles to a reference over a search space
 
 # Import external dependencies
 import numpy as np
-import scipy.fft as sfft
 from dataclasses import dataclass
 from functools import cache
 
 # Import internal STAMP objects
 from stamp.classify.search import SearchSpace, rotated_bank
+from stamp.utils.backend import asdevice, asnumpy, irfftn, rfftn, xp
 
 # Alignment: best candidate per particle against one reference
 @dataclass(frozen=True)
@@ -27,10 +27,6 @@ class ReferenceBank:
 
     def __len__(self) -> int:
         return len(self.cubes)
-
-# wedge_filter: particles limited to their own observed Fourier components, so correlation against an unmasked reference equals correlation against a masked one
-def wedge_filter(particles: np.ndarray, wedges: np.ndarray) -> np.ndarray:
-    return np.fft.ifftn(np.fft.fftn(particles, axes=(1, 2, 3)) * wedges, axes=(1, 2, 3)).real.astype(np.float32)
 
 # EXHAUSTIVE_BELOW: search spaces up to this size get shift search for every rotation, because shift-free score cannot rank rotations when shift window is large (axis prior)
 EXHAUSTIVE_BELOW = 128
@@ -58,29 +54,30 @@ def half_wedges(wedges: np.ndarray) -> np.ndarray:
 def reference_bank(reference: np.ndarray, rotations: np.ndarray, *, threads: int = 1, chunk: int = 256) -> ReferenceBank:
     box_voxels = reference.shape[0]
     cubes = rotated_bank(reference, rotations, threads=threads)
-    spectra = np.empty((len(cubes), box_voxels, box_voxels, half_length(box_voxels)), dtype=np.complex64)
+    spectra = xp.empty((len(cubes), box_voxels, box_voxels, half_length(box_voxels)), dtype=xp.complex64)
     for start in range(0, len(cubes), chunk):
-        spectra[start:start + chunk] = sfft.rfftn(cubes[start:start + chunk].reshape(-1, *(box_voxels,) * 3), axes=(1, 2, 3), workers=threads)
-    power = (np.abs(spectra) ** 2 * hermitian_weights(box_voxels)).reshape(len(cubes), -1).astype(np.float32)
+        spectra[start:start + chunk] = rfftn(cubes[start:start + chunk].reshape(-1, *(box_voxels,) * 3), axes=(1, 2, 3), workers=threads)
+    power = (xp.abs(spectra) ** 2 * asdevice(hermitian_weights(box_voxels))).reshape(len(cubes), -1).astype(xp.float32)
     return ReferenceBank(cubes, spectra, power)
 
 # filter_spectra: particles limited to their own observed Fourier components, in real space and as half spectra
 def filter_spectra(particles: np.ndarray, wedges: np.ndarray, *, threads: int = 1) -> tuple[np.ndarray, np.ndarray]:
     box_voxels = particles.shape[1]
-    spectra = (sfft.rfftn(np.asarray(particles, dtype=np.float32), axes=(1, 2, 3), workers=threads) * half_wedges(wedges)).astype(np.complex64)
-    filtered = sfft.irfftn(spectra, s=(box_voxels,) * 3, axes=(1, 2, 3), workers=threads).astype(np.float32)
+    spectra = (rfftn(xp.asarray(particles, dtype=xp.float32), axes=(1, 2, 3), workers=threads) * half_wedges(xp.asarray(wedges))).astype(xp.complex64)
+    filtered = irfftn(spectra, (box_voxels,) * 3, axes=(1, 2, 3), workers=threads).astype(xp.float32)
     return filtered, spectra
 
-# wedge_filter: particles limited to their own observed Fourier components, so correlation against an unmasked reference equals correlation against a masked one
+# wedge_filter: particles limited to their own observed Fourier components, so correlation against an unmasked reference equals correlation against a masked one (host array)
 def wedge_filter(particles: np.ndarray, wedges: np.ndarray, *, threads: int = 1) -> np.ndarray:
-    return filter_spectra(particles, wedges, threads=threads)[0]
+    return asnumpy(filter_spectra(particles, wedges, threads=threads)[0])
 
 # rank_rotations: normalised correlation and masked reference norm, both (n_particles, n_rotations), without shifts (masked norm of a rotated reference is its wedge-weighted Fourier power)
-def rank_rotations(filtered: np.ndarray, wedges: np.ndarray, bank: np.ndarray, box_voxels: int, *, chunk: int = 250) -> tuple[np.ndarray, np.ndarray]:
+def rank_rotations(filtered: np.ndarray, wedges: np.ndarray, bank: ReferenceBank) -> tuple[np.ndarray, np.ndarray]:
+    filtered, wedges = xp.asarray(filtered), xp.asarray(wedges)
     box_voxels = filtered.shape[1]
     flat = filtered.reshape(len(filtered), -1)
-    particle_norms = np.linalg.norm(flat, axis=1)[:, None] + 1e-8
-    masked_norms = np.sqrt(half_wedges(wedges).reshape(len(wedges), -1) @ bank.power.T / box_voxels ** 3) + 1e-8
+    particle_norms = xp.linalg.norm(flat, axis=1)[:, None] + 1e-8
+    masked_norms = xp.sqrt(half_wedges(wedges).reshape(len(wedges), -1) @ bank.power.T / box_voxels ** 3) + 1e-8
     return (flat @ bank.cubes.T) / (particle_norms * masked_norms), masked_norms
 
 # _axis_phases: inverse DFT factors exp(2 pi i k s / b) for shifts -m..m along one axis, over first n_frequencies frequency indices
@@ -101,7 +98,7 @@ def shift_phases(box_voxels: int, max_shift: tuple[int, int, int]) -> tuple[np.n
 
 # windowed_correlation: real correlation of each cross-spectrum (g, b, b, b // 2 + 1) at every shift of the window, (g, wx, wy, wz), as three matrix products instead of one inverse FFT each
 def windowed_correlation(cross: np.ndarray, phases: tuple[np.ndarray, np.ndarray, np.ndarray]) -> np.ndarray:
-    ex, ey, ez = phases
+    ex, ey, ez = (asdevice(factor) for factor in phases)
     g, bx, by, hz = cross.shape
     wx, wy, wz = ex.shape[1], ey.shape[1], ez.shape[1]
     step = cross.reshape(-1, hz) @ ez                                                     # (g, bx, by, wz)
@@ -122,21 +119,22 @@ def shift_search(
     phases = shift_phases(spectra.shape[1], tuple(int(m) for m in max_shift))
     window = tuple(2 * int(m) + 1 for m in max_shift)
     chunk = max(1, SHIFT_CHUNK_BYTES // (top * spectra[0].nbytes))
-    best = np.empty(n, dtype=np.int64)
-    shift = np.empty((n, 3), dtype=np.int64)
-    cc = np.empty(n, dtype=np.float32)
+    best = xp.empty(n, dtype=xp.int64)
+    shift = xp.empty((n, 3), dtype=xp.int64)
+    cc = xp.empty(n, dtype=xp.float32)
+    offset = xp.asarray(np.array(max_shift))
     for start in range(0, n, chunk):
         rows = slice(start, start + chunk)
-        cross = spectra[rows, None] * np.conj(bank_spectra[shortlist[rows]])     # (c, top, b, b, h)
+        cross = spectra[rows, None] * xp.conj(bank_spectra[shortlist[rows]])     # (c, top, b, b, h)
         local = windowed_correlation(cross.reshape(-1, *cross.shape[2:]), phases).reshape(len(cross), top, -1)
         peaks = local.argmax(axis=2)
-        values = np.take_along_axis(local, peaks[..., None], axis=2)[..., 0]
+        values = xp.take_along_axis(local, peaks[..., None], axis=2)[..., 0]
         scores = values / (filtered_norms[rows, None] * masked_norms[rows])
         choice = scores.argmax(axis=1)
-        picked = np.arange(len(choice))
+        picked = xp.arange(len(choice))
         best[rows] = choice
         cc[rows] = scores[picked, choice]
-        shift[rows] = np.stack(np.unravel_index(peaks[picked, choice], window), axis=1) - np.array(max_shift)
+        shift[rows] = xp.stack(xp.unravel_index(peaks[picked, choice], window), axis=1) - offset
     return best, shift, cc
 
 # align_to_reference: best rotation and shift of every particle against one reference (stage one ranks rotations without shifts, stage two searches shifts for the `top` best)
@@ -154,8 +152,9 @@ def align_to_reference(
     filtered, spectra = filter_spectra(particles, wedges, threads=threads)
     scores, norms = rank_rotations(filtered, wedges, bank)
     top = (len(bank) if len(bank) <= EXHAUSTIVE_BELOW else 5) if top is None else min(top, len(bank))
-    shortlist = np.tile(np.arange(top), (len(particles), 1)) if top == len(bank) else np.argsort(-scores, axis=1)[:, :top]
-    masked_norms = np.take_along_axis(norms, shortlist, axis=1)
-    filtered_norms = np.linalg.norm(filtered.reshape(len(filtered), -1), axis=1) + 1e-8
+    shortlist = xp.tile(xp.arange(top), (len(particles), 1)) if top == len(bank) else xp.argsort(-scores, axis=1)[:, :top]
+    masked_norms = xp.take_along_axis(norms, shortlist, axis=1)
+    filtered_norms = xp.linalg.norm(filtered.reshape(len(filtered), -1), axis=1) + 1e-8
     best, shift, cc = shift_search(spectra, filtered_norms, bank.spectra, shortlist, masked_norms, space.max_shift)
-    return Alignment(shortlist[np.arange(len(best)), best].astype(np.int64), shift, cc)
+    rotation_index = shortlist[xp.arange(len(best)), best]
+    return Alignment(asnumpy(rotation_index).astype(np.int64), asnumpy(shift), asnumpy(cc))

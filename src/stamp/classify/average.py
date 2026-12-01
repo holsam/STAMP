@@ -4,11 +4,11 @@ STAMP: class averages from subvolumes
 
 # Import external dependencies
 import numpy as np
-import scipy.fft as sfft
 from pathlib import Path
 
 # Import internal STAMP objects
 from stamp.classify.frames import rotate_density
+from stamp.utils.backend import asdevice, asnumpy, fftn, on_gpu, xp
 from stamp.utils.mrc import write_class_average_mrc
 from stamp.utils.log import log
 from stamp.utils.parallel import thread_map
@@ -30,20 +30,22 @@ def write_class_averages(
         written.append(path)
     return written
 
-# aligned_terms: each particle with its shift and rotation undone, as its centred spectrum and its rotated centred wedge, computed once per batch on all threads and shared by every accumulator
+# aligned_terms: each particle with its shift and rotation undone, as its centred spectrum and its rotated centred wedge, computed once per batch and shared by every accumulator
 def aligned_terms(particles: np.ndarray, wedges: np.ndarray, rotations: np.ndarray, shifts: np.ndarray, *, threads: int = 1) -> tuple[np.ndarray, np.ndarray]:
     box_voxels = particles.shape[1]
     if not len(particles):
-        return np.zeros((0, *(box_voxels,) * 3), dtype=np.complex64), np.zeros((0, *(box_voxels,) * 3), dtype=np.float32)
+        return xp.zeros((0, *(box_voxels,) * 3), dtype=xp.complex64), xp.zeros((0, *(box_voxels,) * 3), dtype=xp.float32)
+    particles, wedges = asdevice(particles), asdevice(wedges)
+    rolls = -np.round(shifts).astype(int)
 
     # _one: aligned spectrum and coverage of one particle
     def _one(i: int) -> tuple[np.ndarray, np.ndarray]:
-        aligned = rotate_density(np.roll(particles[i], -np.round(shifts[i]).astype(int), axis=(0, 1, 2)), rotations[i].T)
-        coverage = rotate_density(np.fft.fftshift(wedges[i]), rotations[i].T)    # fftshift puts Fourier origin on voxel the rotation turns about
-        return np.fft.fftshift(sfft.fftn(aligned)), coverage
+        aligned = rotate_density(xp.roll(particles[i], tuple(int(r) for r in rolls[i]), axis=(0, 1, 2)), rotations[i].T)
+        coverage = rotate_density(xp.fft.fftshift(wedges[i]), rotations[i].T)    # fftshift puts Fourier origin on voxel the rotation turns about
+        return xp.fft.fftshift(fftn(aligned, axes=(0, 1, 2))), coverage
 
-    pairs = thread_map(_one, range(len(particles)), threads)
-    return np.stack([p[0] for p in pairs]), np.stack([p[1] for p in pairs])
+    pairs = thread_map(_one, range(len(particles)), 1 if on_gpu() else threads)
+    return xp.stack([p[0] for p in pairs]), xp.stack([p[1] for p in pairs])
 
 # WeightedAverage: running Fourier-space sum of aligned particles and of their rotated wedge coverage, so averages can be built from batches
 class WeightedAverage:
@@ -58,7 +60,7 @@ class WeightedAverage:
 
     # add_terms: accumulate spectra and coverage already produced by aligned_terms
     def add_terms(self, spectra: np.ndarray, coverage: np.ndarray) -> None:
-        for spectrum, covered in zip(spectra, coverage):     # in order, so sum does not depend on array alignment
+        for spectrum, covered in zip(asnumpy(spectra), asnumpy(coverage)):     # in order, so sum does not depend on array alignment
             self.total += spectrum
             self.coverage += covered
         self.count += len(spectra)

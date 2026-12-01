@@ -13,6 +13,7 @@ from stamp.classify.average import WeightedAverage, aligned_terms
 from stamp.classify.match import Alignment, align_to_reference, reference_bank
 from stamp.classify.search import SearchSpace
 from stamp.classify.store import ParticleStore
+from stamp.utils.backend import device_map
 from stamp.utils.checkpoint import atomic_save_npz
 from stamp.utils.log import log
 
@@ -85,7 +86,13 @@ def align_store(
 
 # score_against_refs: alignment of every particle to every reference
 def score_against_refs(store: ParticleStore, references: list[np.ndarray], space: SearchSpace, *, threads: int = 1, checkpoint_dir: Path | None = None, label: str = 'scoring') -> Scores:
-    results = [align_store(store, reference, space, threads=threads, checkpoint=None if checkpoint_dir is None else checkpoint_dir / f'ref{k:02d}.npz', label=f'{label} reference {k + 1}/{len(references)}') for k, reference in enumerate(references)]
+    # _score: one reference against its own view of the store, since mmap cache is not thread-safe
+    def _score(item: tuple[int, np.ndarray]) -> Alignment:
+        k, reference = item
+        own = store.take(range(len(store)))
+        return align_store(own, reference, space, threads=threads, checkpoint=None if checkpoint_dir is None else checkpoint_dir / f'ref{k:02d}.npz', label=f'{label} reference {k + 1}/{len(references)}')
+
+    results = device_map(_score, list(enumerate(references)))
     return Scores(np.stack([r.cc for r in results]), np.stack([r.rotation_index for r in results]), np.stack([r.shift for r in results]))
 
 # hard_assign: best reference per particle, with its pose

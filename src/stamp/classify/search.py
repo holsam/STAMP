@@ -11,6 +11,7 @@ from scipy.spatial.transform import Rotation
 # Import internal STAMP objects
 from stamp.classify.frames import azimuth_matrix, flip_matrix, rotate_density
 from stamp.schemas.particles import OrientationPrior
+from stamp.utils.backend import asdevice, on_gpu, xp
 
 # SearchSpace: candidate rotations (with the polarity each one carries) and the shift window searched around each
 @dataclass(frozen=True)
@@ -50,9 +51,10 @@ def search_space(
 
 # rotated_bank: the reference moved by every candidate rotation, flattened to (n, voxels)
 def rotated_bank(reference: np.ndarray, rotations: np.ndarray, *, threads: int = 1) -> np.ndarray:
-    if threads <= 1:
+    reference = asdevice(reference)
+    if threads <= 1 or on_gpu():    # a cupy device is bound per host thread, so pool threads would lose it
         bank = [rotate_density(reference, rotation) for rotation in rotations]
     else:
         with ThreadPoolExecutor(threads) as pool:   # scipy.ndimage releases the GIL
             bank = list(pool.map(lambda rotation: rotate_density(reference, rotation), rotations))
-    return np.stack(bank).reshape(len(rotations), -1).astype(np.float32)
+    return xp.stack(bank).reshape(len(rotations), -1).astype(xp.float32)

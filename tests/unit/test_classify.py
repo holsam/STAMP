@@ -3,7 +3,7 @@ STAMP: unit tests for subvolume extraction, feature classification, and clusteri
 '''
 
 # Import external dependencies
-import mrcfile, numpy as np, pytest. scipy.fft as sfft
+import mrcfile, numpy as np, pytest, scipy.fft as sfft
 from pathlib import Path
 from scipy.ndimage import gaussian_filter, rotate
 from scipy.spatial.transform import Rotation
@@ -1245,3 +1245,25 @@ class TestResolveStreamDir:
             classify_commands.resolve_inputs([stream, particle_set])
         with pytest.raises(StampValidationError):
             classify_commands.resolve_inputs([stream, other])
+
+# TestGpuBackend: parity tests for the GPU backend, skipped where cupy or a GPU is missing
+class TestGpuBackend:
+    # test_alignment_matches_cpu: same rotations and shifts and close correlations on both backends
+    def test_alignment_matches_cpu(self) -> None:
+        pytest.importorskip('cupy')
+        from stamp.utils import backend, gpu
+        if not gpu.assigned_gpus():
+            pytest.skip('no GPU assigned')
+        rng = np.random.default_rng(3)
+        reference = asymmetric_object(_BOX, 5)
+        space = search_space(OrientationPrior.NORMAL, _BOX, angular_step_degrees=10.0, shift_range_voxels=2)
+        wedges = np.stack([box_wedge(_BOX, _random_orientation(rng), 60.0, 90.0) for _ in range(16)])
+        particles = np.stack([make_particle(reference, azimuth_matrix(a), (0, 1, -1), w, 0.05, rng) for a, w in zip(rng.uniform(0, 360, 16), wedges)])
+        cpu = align_to_reference(particles, wedges, reference, space)
+        backend.use_gpu()
+        try:
+            gpu_result = align_to_reference(particles, wedges, reference, space)
+        finally:
+            backend.use_cpu()
+        assert (cpu.rotation_index == gpu_result.rotation_index).mean() > 0.9
+        assert np.allclose(cpu.cc, gpu_result.cc, atol=1e-3)

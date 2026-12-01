@@ -4,8 +4,10 @@ STAMP: frame and rotation conventions shared by classification
 
 # Import external dependencies
 import numpy as np
-from scipy.ndimage import affine_transform
 from scipy.spatial.transform import Rotation
+
+# Import internal STAMP objects
+from stamp.utils.backend import ndi, xp
 
 # azimuth_matrix: right-handed rotation by angle_degrees about the box z axis (x towards y), acting on (x, y, z) box coordinates
 def azimuth_matrix(angle_degrees: float) -> np.ndarray:
@@ -25,7 +27,8 @@ def flip_matrix() -> np.ndarray:
 def rotate_density(volume: np.ndarray, rotation: np.ndarray) -> np.ndarray:
     centre = (np.array(volume.shape) - 1) / 2.0
     matrix = np.asarray(rotation).T     # affine_transform maps output to input coordinates
-    return affine_transform(volume, matrix, offset=centre - matrix @ centre, order=1)
+    offset = centre - matrix @ centre
+    return ndi.affine_transform(volume, xp.asarray(matrix), offset=tuple(float(o) for o in offset), order=1)
 
 # rotation_to_quaternion: unit quaternion (w, x, y, z) of a rotation matrix, with w >= 0 so the sign is unique
 def rotation_to_quaternion(rotation: np.ndarray) -> tuple[float, float, float, float]:
