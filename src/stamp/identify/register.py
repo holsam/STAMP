@@ -28,33 +28,55 @@ def _best_pose(average: np.ndarray, reference: np.ndarray, space: SearchSpace) -
     result = align_to_reference(average[None], np.ones_like(average)[None], reference, space)
     return result, space.rotations[result.rotation_index[0]]
 
-# register_score: best normalised correlation of simulated map with class average over every orientation, a coarse bank then two rounds of local refinement
-def register_score(
-    average: np.ndarray,
+# _coarse_prior: prior of coarse bank for a class prior (membrane candidates are slab-oriented, so for normal classes only azimuth and leaflet flip are open)
+def _coarse_prior(prior: OrientationPrior) -> OrientationPrior:
+    return OrientationPrior.AXIS if prior is OrientationPrior.NORMAL else OrientationPrior.NONE
+
+# _refine: two rounds of local refinement around a coarse pose, returning the best correlation
+def _refine(target: np.ndarray, reference: np.ndarray, prior: OrientationPrior, rotation: np.ndarray, score: float, max_shift: tuple[int, int, int], n_local: int, rng: np.random.Generator) -> float:
+    max_degrees = 12.0
+    for _ in range(2):
+        local = _local_rotations(rotation, n_local, max_degrees, rng)
+        result, rotation_local = _best_pose(target, reference, SearchSpace(prior, local, np.ones(len(local), dtype=np.int8), max_shift))
+        if result.cc[0] > score:
+            score, rotation = float(result.cc[0]), rotation_local
+        max_degrees /= 2
+    return score
+
+# register_scores: best normalised correlation of simulated map with each class average over every orientation, one coarse bank per sign and coarse prior shared by every class, then two rounds of local refinement per class
+def register_scores(
+    averages: list[np.ndarray],
     simulated: np.ndarray,
-    prior: OrientationPrior,
+    priors: list[OrientationPrior],
     *,
     max_shift_voxels: int = 3,
     n_rotations: int = 1500,
     n_local: int = 200,
     seed: int = 0,
     match_contrast: bool = True,
-) -> float:
-    box_voxels = average.shape[0]
+) -> list[float]:
+    box_voxels = simulated.shape[0]
     mask = soft_mask(box_voxels, 0.45 * box_voxels)
-    target = _prepare(average, mask)
-    coarse = search_space(OrientationPrior.AXIS if prior is OrientationPrior.NORMAL else OrientationPrior.NONE, box_voxels, n_rotations=n_rotations, shift_range_voxels=max_shift_voxels, seed=seed)   # membrane candidates are slab-oriented, so only the azimuth and the leaflet flip are open
-    rng = np.random.default_rng(seed)
-    best = -np.inf
-    for sign in ((1.0, -1.0) if match_contrast else (1.0,)):
-        reference = sign * _prepare(simulated, mask)
-        result, rotation = _best_pose(target, reference, coarse)
-        score, max_degrees = float(result.cc[0]), 12.0
-        for _ in range(2):
-            local = _local_rotations(rotation, n_local, max_degrees, rng)
-            result, rotation_local = _best_pose(target, reference, SearchSpace(prior, local, np.ones(len(local), dtype=np.int8), coarse.max_shift))
-            if result.cc[0] > score:
-                score, rotation = float(result.cc[0]), rotation_local
-            max_degrees /= 2
-        best = max(best, score)
-    return best
+    targets = np.stack([_prepare(average, mask) for average in averages])
+    references = [sign * _prepare(simulated, mask) for sign in ((1.0, -1.0) if match_contrast else (1.0,))]
+    coarse: dict[tuple[int, int], tuple[float, np.ndarray, tuple[int, int, int]]] = {}     # (class, sign) -> coarse cc, rotation, shift window
+    for coarse_prior in {_coarse_prior(prior) for prior in priors}:
+        rows = [index for index, prior in enumerate(priors) if _coarse_prior(prior) is coarse_prior]
+        space = search_space(coarse_prior, box_voxels, n_rotations=n_rotations, shift_range_voxels=max_shift_voxels, seed=seed)
+        for sign_index, reference in enumerate(references):
+            result = align_to_reference(targets[rows], np.ones_like(targets[rows]), reference, space)
+            for row, rotation_index, cc in zip(rows, result.rotation_index, result.cc):
+                coarse[row, sign_index] = (float(cc), space.rotations[rotation_index], space.max_shift)
+    scores = []
+    for row, prior in enumerate(priors):
+        rng = np.random.default_rng(seed)     # per class, in old draw order, so scores do not depend on which classes share a job
+        best = -np.inf
+        for sign_index, reference in enumerate(references):
+            score, rotation, max_shift = coarse[row, sign_index]
+            best = max(best, _refine(targets[row], reference, prior, rotation, score, max_shift, n_local, rng))
+        scores.append(best)
+    return scores
+
+# register_score: register_scores for a single class average
+def register_score(average: np.ndarray, simulated: np.ndarray, prior: OrientationPrior, **options) -> float:
+    return register_scores([average], simulated, [prior], **options)[0]

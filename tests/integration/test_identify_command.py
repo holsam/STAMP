@@ -86,11 +86,11 @@ class TestIdentifyCommand:
         fitted: list[tuple[str, str]] = []
         state = {'fail': True}
 
-        # flaky: fail on the third fit until told otherwise, else fit normally
+        # flaky: fail on the second job until told otherwise, else fit normally; a job now covers every missing class of one candidate
         def flaky(job):
-            if state['fail'] and len(fitted) == 2:
+            if state['fail'] and len(fitted) == 2:     # both classes of the first candidate are done
                 raise RuntimeError('boom')
-            fitted.append((job.class_id, job.candidate.name))
+            fitted.extend((job.candidate.name, class_id) for class_id in job.class_ids)
             return real(job)
 
         monkeypatch.setattr(scoring, '_fit_one', flaky)
