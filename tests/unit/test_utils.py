@@ -264,6 +264,20 @@ class TestIo:
             counts = list(pool.map(_blas_threads, range(2)))
         assert counts == [1, 1]
 
+    # test_prefetch_keeps_order_and_raises: items arrive in order, and an error while producing is raised in the consumer
+    def test_prefetch_keeps_order_and_raises(self):
+        from stamp.utils.parallel import prefetch
+        assert list(prefetch(iter(range(10)))) == list(range(10))
+
+        # _broken: two items then a failure
+        def _broken():
+            yield 1
+            yield 2
+            raise ValueError('disk')
+
+        with pytest.raises(ValueError, match='disk'):
+            list(prefetch(_broken()))
+
 class TestIoMatchByStem:
     def test_exact_match(self) -> None:
         raw = [Path('/raw/tomo000.mrc'), Path('/raw/tomo001.mrc')]

@@ -3,11 +3,14 @@ STAMP: shared per-item multiprocessing helper
 '''
 
 # Import external dependencies
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from queue import Queue
+from threading import Thread
 from threadpoolctl import threadpool_limits
 from typing import TypeVar
 
@@ -125,3 +128,31 @@ def thread_map[T, R](fn: Callable[[T], R], items: Sequence[T], threads: int = 1)
     chunks = [items[start:start + step] for start in range(0, len(items), step)]
     with ThreadPoolExecutor(threads) as pool:
         return [result for part in pool.map(lambda chunk: [fn(item) for item in chunk], chunks) for result in part]
+
+# _Failure: an exception raised while producing items, carried through to consumer
+@dataclass(frozen=True)
+class _Failure:
+    error: BaseException
+
+# _END: marker for end of a prefetched stream
+_END = object()
+
+# prefetch: iterate items while a background thread produces up to depth ahead, so disk reads overlap compute (errors re-raised in the consumer)
+def prefetch[T](items: Iterable[T], *, depth: int = 2) -> Iterator[T]:
+    queue: Queue = Queue(maxsize=depth)
+
+    # _fill: produce every item, then end marker
+    def _fill() -> None:
+        try:
+            for item in items:
+                queue.put(item)
+        except BaseException as error:
+            queue.put(_Failure(error))
+            return
+        queue.put(_END)
+
+    Thread(target=_fill, daemon=True).start()
+    while (item := queue.get()) is not _END:
+        if isinstance(item, _Failure):
+            raise item.error
+        yield item

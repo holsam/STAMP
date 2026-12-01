@@ -10,6 +10,7 @@ from collections.abc import Iterable
 from stamp.classify.average import WeightedAverage, aligned_terms
 from stamp.classify.match import align_to_reference
 from stamp.classify.search import SearchSpace
+from stamp.utils.parallel import prefetch
 
 # pairwise_similarity: symmetric matrix of best-pose normalised correlation between references, and pose mapping reference j onto reference i (references are coverage-corrected so no wedge)
 def pairwise_similarity(references: list[np.ndarray], space: SearchSpace, *, threads: int = 1) -> tuple[np.ndarray, list[list[tuple[np.ndarray, np.ndarray]]]]:
@@ -55,7 +56,7 @@ def half_split_ceilings(
 ) -> np.ndarray:
     side = np.random.default_rng(seed).integers(0, 2, len(labels))
     sums = {(k, s): WeightedAverage(box_voxels) for k in range(n_labels) for s in (0, 1)}
-    for indices, volumes, wedges in batches:
+    for indices, volumes, wedges in prefetch(batches):
         indices = np.array(indices)
         keep = (labels[indices] >= 0) & (labels[indices] < n_labels)
         if not keep.any():

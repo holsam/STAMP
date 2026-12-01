@@ -17,6 +17,7 @@ from stamp.classify.store import ParticleStore
 from stamp.utils.backend import device_count, device_map, xp
 from stamp.utils.checkpoint import atomic_save_npz
 from stamp.utils.log import log
+from stamp.utils.parallel import prefetch
 
 # Scores: every particle aligned to every reference, first axis is the reference
 @dataclass(frozen=True)
@@ -95,8 +96,7 @@ def align_store_many(
         def _work(chunks: list[list[int]]) -> None:
             own = store.take(range(n))
             banks = {k: reference_bank(references[k], space.rotations, threads=threads) for k, p in enumerate(progress) if not all(p.done[chunk].all() for chunk in chunks)}
-            for chunk in chunks:
-                volumes, wedges = own.load(chunk)
+            for chunk, (volumes, wedges) in zip(chunks, prefetch(own.load(chunk) for chunk in chunks)):
                 filtered, spectra = filter_spectra(volumes, wedges, threads=threads)
                 device_wedges = xp.asarray(wedges)
                 results = {k: align_filtered(filtered, spectra, device_wedges, bank, space) for k, bank in banks.items() if not progress[k].done[chunk].all()}
@@ -139,7 +139,7 @@ def rebuild_references(store: ParticleStore, labels: np.ndarray, rotations: np.n
     wanted = np.isin(labels, list(accumulators))
     if not wanted.any():
         return [None] * n_refs
-    for indices, volumes, wedges in store.batches(batch_size):
+    for indices, volumes, wedges in prefetch(store.batches(batch_size)):
         indices = np.array(indices)
         keep = wanted[indices]
         if not keep.any():
