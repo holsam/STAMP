@@ -3,7 +3,7 @@ STAMP: unit tests for subvolume extraction, feature classification, and clusteri
 '''
 
 # Import external dependencies
-import mrcfile, numpy as np, pytest
+import mrcfile, numpy as np, pytest, scipy.fft as sfft
 from pathlib import Path
 from scipy.ndimage import gaussian_filter, rotate
 from scipy.spatial.transform import Rotation
@@ -19,17 +19,17 @@ from stamp.utils.rotation import quaternion_from_reference_to, quaternion_to_mat
 from stamp.classify.features import azimuthal_magnitudes, build_feature_matrix, cylindrical_bins, rotational_average
 from stamp.classify.frames import azimuth_degrees, azimuth_matrix, flip_matrix, rotate_density, rotation_to_quaternion
 from stamp.classify.halves import express_in_frame_of_a, run_polish_by_half
-from stamp.classify.match import align_to_reference, rank_rotations, wedge_filter
+from stamp.classify.match import align_filtered, align_to_reference, half_wedges, rank_rotations, reference_bank, shift_phases, wedge_filter, windowed_correlation
 from stamp.classify.merge import half_split_ceilings, merge_groups, pair_thresholds, pairwise_similarity
 from stamp.classify.null import null_bar, null_threshold
 from stamp.classify.polish import PolishConfig, run_polish
 from stamp.classify.prepare import fourier_bin, normalise, prepare_particle, soft_mask, working_box
-from stamp.classify.references import align_store, hard_assign, rebuild_references, score_against_refs
+from stamp.classify.references import align_store, align_store_many, hard_assign, rebuild_references, score_against_refs
 from stamp.classify.search import rotated_bank, search_space
 from stamp.classify.shfeatures import build_sh_feature_matrix, sh_power
 from stamp.classify.spherical import fit_matrix, lm_pairs, real_sh_basis, sphere_grid
 from stamp.classify.store import ParticleStore, build_store
-from stamp.classify.wedge import apply_wedge, box_wedge, observed_directions
+from stamp.classify.wedge import apply_wedge, box_wedge, box_wedges, observed_directions
 from stamp.schemas.particles import HalfSet, OrientationPrior, Particle
 from stamp.classify.subvolumes import Subvolumes
 from synthetic import asymmetric_object, make_particle, rod_object, synthetic_set
@@ -700,21 +700,47 @@ class TestHalves:
 
 # TestMatch: class containing unit tests for prior-aware particle alignment to reference
 class TestMatch:
-    # test_rank_rotations_matches_masked_bank: the shared-bank score equals the brute-force score against a bank masked with each particle's own wedge
+    # test_rank_rotations_matches_masked_bank: shared-bank score equals brute-force score against a bank masked with each particle's own wedge
     def test_rank_rotations_matches_masked_bank(self) -> None:
         rng = np.random.default_rng(0)
         reference = asymmetric_object(_BOX, 1)
         space = search_space(OrientationPrior.NORMAL, _BOX, angular_step_degrees=60.0)
-        bank = rotated_bank(reference, space.rotations)
+        bank = reference_bank(reference, space.rotations)
         orientations = [_random_orientation(rng) for _ in range(3)]
         wedges = np.stack([box_wedge(_BOX, o, 60.0, 90.0) for o in orientations])
         particles = np.stack([apply_wedge(rng.normal(size=(_BOX,) * 3), w) for w in wedges])
-        fast, _norms = rank_rotations(wedge_filter(particles, wedges), wedges, bank, _BOX)
+        fast, _norms = rank_rotations(wedge_filter(particles, wedges), wedges, bank)
         for i, wedge in enumerate(wedges):
-            for r, rotated in enumerate(bank):
+            for r, rotated in enumerate(bank.cubes):
                 masked = apply_wedge(rotated.reshape((_BOX,) * 3), wedge).ravel()
                 expected = (particles[i].ravel() @ masked) / (np.linalg.norm(particles[i]) * np.linalg.norm(masked))
                 assert abs(fast[i, r] - expected) < 1e-3
+
+    # test_reference_bank_power_matches_full_spectrum: wedge-weighted half-spectrum power equals the full-spectrum sum (odd boxes, the only ones classify uses)
+    @pytest.mark.parametrize('box', [_BOX, _BOX + 2])
+    def test_reference_bank_power_matches_full_spectrum(self, box: int) -> None:
+        rng = np.random.default_rng(1)
+        reference = rng.normal(size=(box,) * 3).astype(np.float32)
+        space = search_space(OrientationPrior.NORMAL, box, angular_step_degrees=90.0)
+        bank = reference_bank(reference, space.rotations)
+        wedge = box_wedge(box, _random_orientation(rng), 60.0, 90.0)
+        for cube, power in zip(bank.cubes, bank.power):
+            full = float((np.abs(np.fft.fftn(cube.reshape((box,) * 3))) ** 2 * wedge).sum())
+            assert np.isclose(float(half_wedges(wedge).ravel() @ power), full, rtol=1e-4)
+
+    # test_windowed_correlation_matches_inverse_fft: the separable partial DFT equals the inverse FFT read at the shift window, for odd and even boxes and an anisotropic window
+    @pytest.mark.parametrize('box', [14, 15])
+    def test_windowed_correlation_matches_inverse_fft(self, box: int) -> None:
+        rng = np.random.default_rng(2)
+        max_shift = (2, 2, 4)
+        particles = sfft.rfftn(rng.normal(size=(4, box, box, box)).astype(np.float32), axes=(1, 2, 3))
+        references = sfft.rfftn(rng.normal(size=(3, box, box, box)).astype(np.float32), axes=(1, 2, 3))
+        cross = (particles[:, None] * np.conj(references)[None]).reshape(-1, box, box, box // 2 + 1)
+        fast = windowed_correlation(cross, shift_phases(box, max_shift))
+        full = sfft.irfftn(cross, s=(box,) * 3, axes=(1, 2, 3))
+        windows = [np.arange(-m, m + 1) % box for m in max_shift]
+        slow = full[:, windows[0][:, None, None], windows[1][None, :, None], windows[2][None, None, :]]
+        assert np.allclose(fast, slow, atol=1e-4 * np.abs(slow).max())
 
     # test_normal_prior_recovers_azimuth: azimuth error against known rotation, with a different wedge per particle and small shifts
     def test_normal_prior_recovers_azimuth(self) -> None:
@@ -773,6 +799,17 @@ class TestMatch:
         particle = apply_wedge(rotate_density(reference, space.rotations[target]), wedge)
         result = align_to_reference(particle[None], wedge[None], reference, space, top=5)
         assert result.rotation_index[0] == target and result.cc[0] > 0.95 and not result.shift.any()
+
+    # test_box_wedges_match_observed_directions: batched wedges equal the per-vector rule for every particle, including one without an orientation
+    def test_box_wedges_match_observed_directions(self) -> None:
+        rng = np.random.default_rng(4)
+        box = 15
+        orientations = [_random_orientation(rng) for _ in range(4)] + [None]
+        wedges = box_wedges(box, orientations, 60.0, 90.0)
+        freq = np.fft.fftfreq(box)
+        grid = np.stack(np.meshgrid(freq, freq, freq, indexing='ij'), axis=-1).reshape(-1, 3)
+        for wedge, orientation in zip(wedges, orientations):
+            assert np.array_equal(wedge.ravel() > 0, observed_directions(grid, orientation, 60.0, 90.0))
 
 # TestMerge: class containing unit tests for half-split ceilings, merging and phase-randomised null
 class TestMerge:
@@ -985,7 +1022,7 @@ class TestReferences:
         space = search_space(OrientationPrior.NORMAL, _REF_BOX, angular_step_degrees=15.0, shift_range_voxels=2)
         checkpoint = tmp_path / 'scores' / 'ref00.npz'
         first = align_store(data.store, reference, space, batch_size=8, checkpoint=checkpoint)
-        monkeypatch.setattr('stamp.classify.references.align_to_reference', lambda *args, **kwargs: pytest.fail('aligned again'))
+        monkeypatch.setattr('stamp.classify.references.align_filtered', lambda *args, **kwargs: pytest.fail('aligned again'))
         again = align_store(data.store, reference, space, batch_size=8, checkpoint=checkpoint)
         assert np.array_equal(first.rotation_index, again.rotation_index) and np.allclose(first.cc, again.cc)
         monkeypatch.undo()
@@ -1004,9 +1041,9 @@ class TestReferences:
         last = list(data.store.volumes.batch_indices(8))[-1]
         arrays['done'][last] = False
         np.savez(checkpoint, **arrays)
-        real = align_to_reference
+        real = align_filtered
         calls = []
-        monkeypatch.setattr('stamp.classify.references.align_to_reference', lambda *args, **kwargs: calls.append(1) or real(*args, **kwargs))
+        monkeypatch.setattr('stamp.classify.references.align_filtered', lambda *args, **kwargs: calls.append(1) or real(*args, **kwargs))
         resumed = align_store(data.store, reference, space, batch_size=8, checkpoint=checkpoint)
         assert len(calls) == 1 and np.array_equal(full.rotation_index, resumed.rotation_index)
 
@@ -1018,6 +1055,25 @@ class TestReferences:
         scores = score_against_refs(data.store, objects, space, checkpoint_dir=tmp_path / 'scores')
         assert sorted(path.name for path in (tmp_path / 'scores').glob('*.npz')) == ['ref00.npz', 'ref01.npz']
         assert scores.cc.shape == (2, len(data.store))
+
+    # test_align_store_many_matches_one_reference_at_a_time: one pass over the store gives the same poses as one pass per reference
+    def test_align_store_many_matches_one_reference_at_a_time(self, tmp_path: Path) -> None:
+        objects = [asymmetric_object(_REF_BOX, 1), asymmetric_object(_REF_BOX, 2)]
+        data = synthetic_set(tmp_path, objects, OrientationPrior.NORMAL, 20, seed=5)
+        space = search_space(OrientationPrior.NORMAL, _REF_BOX, angular_step_degrees=30.0, shift_range_voxels=1)
+        together = align_store_many(data.store, objects, space, batch_size=7)
+        for reference, result in zip(objects, together):
+            alone = align_store(data.store, reference, space, batch_size=7)
+            assert np.array_equal(result.rotation_index, alone.rotation_index) and np.array_equal(result.shift, alone.shift)
+            assert np.allclose(result.cc, alone.cc)
+
+    # test_rebuild_in_processes_matches_serial: tomograms split across worker processes give the same averages as one pass
+    def test_rebuild_in_processes_matches_serial(self, tmp_path: Path) -> None:
+        objects = [asymmetric_object(_REF_BOX, 1), asymmetric_object(_REF_BOX, 2)]
+        data = synthetic_set(tmp_path, objects, OrientationPrior.NORMAL, 20, seed=6)
+        serial = rebuild_references(data.store, data.labels, data.rotations, data.shifts, 2, min_members=1)
+        split = rebuild_references(data.store, data.labels, data.rotations, data.shifts, 2, min_members=1, processes=2)
+        assert all(np.allclose(a, b, atol=1e-5) for a, b in zip(serial, split))
 
 # TestSearch: class containing unit tests for per-prior alignment search space
 class TestSearch:
@@ -1219,3 +1275,25 @@ class TestResolveStreamDir:
             classify_commands.resolve_inputs([stream, particle_set])
         with pytest.raises(StampValidationError):
             classify_commands.resolve_inputs([stream, other])
+
+# TestGpuBackend: parity tests for the GPU backend, skipped where cupy or a GPU is missing
+class TestGpuBackend:
+    # test_alignment_matches_cpu: same rotations and shifts and close correlations on both backends
+    def test_alignment_matches_cpu(self) -> None:
+        pytest.importorskip('cupy')
+        from stamp.utils import backend, gpu
+        if not gpu.assigned_gpus():
+            pytest.skip('no GPU assigned')
+        rng = np.random.default_rng(3)
+        reference = asymmetric_object(_BOX, 5)
+        space = search_space(OrientationPrior.NORMAL, _BOX, angular_step_degrees=10.0, shift_range_voxels=2)
+        wedges = np.stack([box_wedge(_BOX, _random_orientation(rng), 60.0, 90.0) for _ in range(16)])
+        particles = np.stack([make_particle(reference, azimuth_matrix(a), (0, 1, -1), w, 0.05, rng) for a, w in zip(rng.uniform(0, 360, 16), wedges)])
+        cpu = align_to_reference(particles, wedges, reference, space)
+        backend.use_gpu()
+        try:
+            gpu_result = align_to_reference(particles, wedges, reference, space)
+        finally:
+            backend.use_cpu()
+        assert (cpu.rotation_index == gpu_result.rotation_index).mean() > 0.9
+        assert np.allclose(cpu.cc, gpu_result.cc, atol=1e-3)

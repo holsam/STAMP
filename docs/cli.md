@@ -161,6 +161,7 @@ Option | Default | Use
 `--plot-format` | `tiff` | Embedding and class average plot file format (`png` or `jpg` or `tiff` or `svg`)
 `-n, --n-processes` | `1` | Processes to use for per-cluster in-plane alignment, extraction and feature building (1 = sequential)
 `--keep-raw` | `False` | Keep the raw intermediate output instead of archiving it to `raw.tar.gz`
+`--gpu` | `False` | Run alignment and averaging on every assigned GPU (requires stamp[gpu] dependencies)
 
 
 <br>

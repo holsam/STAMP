@@ -33,6 +33,11 @@ def _particle(particle_id: str, half_set: HalfSet) -> Particle:
 def _square(x: int) -> int:
     return x * x
 
+# _blas_threads: largest BLAS/OpenMP pool size seen in this process
+def _blas_threads(_: int) -> int:
+    from threadpoolctl import threadpool_info
+    return max((pool['num_threads'] for pool in threadpool_info()), default=1)
+
 # _fail_on_three: raises error for one item
 def _fail_on_three(x: int) -> int:
     if x == 3:
@@ -122,6 +127,23 @@ class TestSplitHalfSet:
         ]
         assert half_set_indices(particles) == {HalfSet.A: [0, 2], HalfSet.B: [1]}
         assert half_set_indices([]) == {HalfSet.A: [], HalfSet.B: []}
+
+class TestGpuBackend:
+    # test_assigned_gpus_reads_visible_devices_then_slurm: CUDA_VISIBLE_DEVICES wins, an empty value means none, Slurm is a fallback
+    def test_assigned_gpus_reads_visible_devices_then_slurm(self, monkeypatch):
+        from stamp.utils import gpu
+        monkeypatch.setenv('CUDA_VISIBLE_DEVICES', '0,1,-1,2')
+        assert gpu.assigned_gpus() == ['0', '1']
+        monkeypatch.setenv('CUDA_VISIBLE_DEVICES', '')
+        assert gpu.assigned_gpus() == []
+        monkeypatch.delenv('CUDA_VISIBLE_DEVICES')
+        monkeypatch.setenv('SLURM_JOB_GPUS', '2,3')
+        assert gpu.assigned_gpus() == ['2', '3']
+
+    # test_device_map_keeps_item_order_on_cpu: the CPU path is a plain ordered map
+    def test_device_map_keeps_item_order_on_cpu(self):
+        from stamp.utils.backend import device_map
+        assert device_map(lambda x: x * 2, [3, 1, 2]) == [6, 2, 4]
 
 class TestIo:
     def test_resolve_commit_reads_git_head(self):
@@ -214,6 +236,17 @@ class TestIo:
             names = set(tar.getnames())
         assert names == {'raw', 'raw/a.txt', 'raw/b.txt'}
 
+    def test_cleanup_raw_excludes_named_directories(self, tmp_path):
+        directory = tmp_path / 'raw' / 'normal'
+        (directory / 'working').mkdir(parents=True)
+        (directory / 'working' / 'big.npy').write_text('cache')
+        (directory / 'polish.npz').write_text('keep')
+        archive_path = io_utils.cleanup_raw(tmp_path, keep_raw=False, label='test', exclude=('working',), compresslevel=1)
+        import tarfile
+        with tarfile.open(archive_path) as tar:
+            names = set(tar.getnames())
+        assert names == {'raw', 'raw/normal', 'raw/normal/polish.npz'}
+
     # test_manifests_without_a_segmentation_directory: every raw tomogram gets a manifest with no segmentation
     def test_manifests_without_a_segmentation_directory(self, tmp_path: Path) -> None:
         for name in ('t0', 't1'):
@@ -223,6 +256,27 @@ class TestIo:
         manifests = manifests_utils.load_tomogram_manifests(None, tmp_path, None)
         assert sorted(m.tomogram_id for m in manifests) == ['t0', 't1']
         assert all(m.segmentation_path is None and m.voxel_size_angstrom == 7.0 for m in manifests)
+
+    # test_pool_workers_run_single_threaded_blas: process pool workers see one BLAS thread whatever the parent allows
+    def test_pool_workers_run_single_threaded_blas(self):
+        from stamp.utils.parallel import worker_pool
+        with worker_pool(2) as pool:
+            counts = list(pool.map(_blas_threads, range(2)))
+        assert counts == [1, 1]
+
+    # test_prefetch_keeps_order_and_raises: items arrive in order, and an error while producing is raised in the consumer
+    def test_prefetch_keeps_order_and_raises(self):
+        from stamp.utils.parallel import prefetch
+        assert list(prefetch(iter(range(10)))) == list(range(10))
+
+        # _broken: two items then a failure
+        def _broken():
+            yield 1
+            yield 2
+            raise ValueError('disk')
+
+        with pytest.raises(ValueError, match='disk'):
+            list(prefetch(_broken()))
 
 class TestIoMatchByStem:
     def test_exact_match(self) -> None:
@@ -394,6 +448,24 @@ class TestLog:
         log_path.write_text('existing content\n' * 100)
         configure_logging(directory=tmp_path, mode='overwrite', quiet=0, verbosity=0)
         assert 'existing content' not in log_path.read_text()
+
+    # test_progress_overwrites_one_line_and_clears_for_other_messages: PROGRESS records redraw in place, any other record clears the bar first
+    def test_progress_overwrites_one_line_and_clears_for_other_messages(self, monkeypatch, capsys):
+        from types import SimpleNamespace
+        from stamp.utils.log import _ProgressLine
+
+        class _Message(str):
+            def __new__(cls, text: str, level: str, bar: bool = False):
+                obj = super().__new__(cls, text)
+                obj.record = {'level': SimpleNamespace(name=level), 'extra': {'bar': bar}}
+                return obj
+
+        bar = _ProgressLine()
+        bar.write(_Message('a 1/3\n', 'PROGRESS', bar=True))
+        bar.write(_Message('a 2/3\n', 'PROGRESS', bar=True))
+        bar.write(_Message('warn\n', 'WARNING'))
+        bar.close()
+        assert capsys.readouterr().err == '\r\x1b[2Ka 1/3\r\x1b[2Ka 2/3\r\x1b[2Kwarn\n'
 
 class TestParallel:
     def test_sequential_default_matches_map(self):

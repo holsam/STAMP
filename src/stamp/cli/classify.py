@@ -8,11 +8,14 @@ from pathlib import Path
 from typing import Annotated
 
 # Import classify command functions/variables
-from stamp.utils.options.cli import AzimuthalModesOption, BinFactorOption, BoxAngstromOption, FeatureNormalisationOption, InplaneAngularStepDegreesOption, KeepRawOption, MergeFractionOption, MethodOption, MinClusterSizeOption, MinRadiusFractionOption, NAzimuthalSamplesOption, NClustersOption, NComponentsOption, NProcessesOption, NRadialBinsOption, NRotationsOption, NullSigmasOption, OptionalRawDirOption, OutDirOption, PlotFormatOption, PlotsOption, PolishRoundsOption, RandomStateOption, RejectQuantileOption, SegDirOption, ShiftRangeVoxelsOption, StrictHalfsetIndependenceOption, TiltAxisDegreesOption, TiltMaxDegreesOption, VoxelSizeOption
+from stamp.utils.options.cli import AzimuthalModesOption, BinFactorOption, BoxAngstromOption, FeatureNormalisationOption, GpuOption, InplaneAngularStepDegreesOption, KeepRawOption, MergeFractionOption, MethodOption, MinClusterSizeOption, MinRadiusFractionOption, NAzimuthalSamplesOption, NClustersOption, NComponentsOption, NProcessesOption, NRadialBinsOption, NRotationsOption, NullSigmasOption, OptionalRawDirOption, OutDirOption, PlotFormatOption, PlotsOption, PolishRoundsOption, RandomStateOption, RejectQuantileOption, SegDirOption, ShiftRangeVoxelsOption, StrictHalfsetIndependenceOption, TiltAxisDegreesOption, TiltMaxDegreesOption, VoxelSizeOption
 import stamp.commands.classify as classifyfuncs
 import stamp.commands.stream as streamfuncs
 from stamp.decoy.validate import is_decoy_particle_set
 from stamp.schemas.particles import load_particle_set
+from stamp.utils import backend
+from stamp.utils.errors import StampConfigError
+from stamp.utils.gpu import require_gpu
 from stamp.utils.io import resolve_output_dir
 from stamp.utils.log import log_started
 from stamp.utils.options.literals import PlotFormat
@@ -60,8 +63,15 @@ def classify(
     make_plots: PlotsOption = True,
     plot_format: PlotFormatOption = 'tiff',
     keep_raw: KeepRawOption = False,
+    gpu: GpuOption = False,
 ) -> None:
     '''Cluster picked particles by structural similarity, from particle set files or a stream directory.'''
+    if gpu:
+        try:
+            require_gpu()
+        except StampConfigError as error:
+            raise typer.BadParameter(str(error), param_hint='--gpu') from error
+        backend.use_gpu()
     resolved = classifyfuncs.resolve_inputs(inputs)
     classify_options = dict(
         n_radial_bins=n_radial_bins, method=method, min_cluster_size=min_cluster_size, n_clusters=n_clusters,

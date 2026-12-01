@@ -11,7 +11,7 @@ from pathlib import Path
 # Import internal STAMP objects
 from stamp.classify.prepare import prepare_particle
 from stamp.classify.subvolumes import Subvolumes
-from stamp.classify.wedge import box_wedge
+from stamp.classify.wedge import box_wedges
 from stamp.utils.log import log
 from stamp.utils.parallel import run_parallel
 
@@ -32,8 +32,7 @@ class ParticleStore:
 
     # wedges: box-frame wedges of the given particles
     def wedges(self, indices: Sequence[int]) -> np.ndarray:
-        box_voxels = self.volumes.box_voxels
-        return np.stack([box_wedge(box_voxels, self.orientations[i], self.tilt_max_degrees, self.tilt_axis_degrees) for i in indices])
+        return box_wedges(self.volumes.box_voxels, [self.orientations[i] for i in indices], self.tilt_max_degrees, self.tilt_axis_degrees)
 
     # load: volumes and wedges of the given particles, in the order given
     def load(self, indices: Sequence[int]) -> tuple[np.ndarray, np.ndarray]:

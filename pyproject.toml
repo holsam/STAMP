@@ -23,12 +23,18 @@ dependencies = [
     "scikit-learn>=1.9.0",
     "scipy>=1.18.1",
     "starfile>=0.5.13",
+    "threadpoolctl>=3.6.0",
     "tomli-w>=1.2.0",
     "typer>=0.27.1",
 ]
 
 [project.scripts]
 stamp = "stamp.cli.cli:stamp"
+
+[project.optional-dependencies]
+gpu = [
+    "cupy-cuda12x>=14.0 ; sys_platform != 'darwin'",
+]
 
 [build-system]
 requires = ["uv_build>=0.11.26,<0.12.0"]

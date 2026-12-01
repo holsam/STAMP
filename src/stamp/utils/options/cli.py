@@ -52,6 +52,12 @@ KeepRawOption = Annotated[
     typer.Option('--keep-raw', help='Keep intermediate directory instead of archiving it to a gzipped tarball.')
 ]
 
+# GpuOption: run alignment and averaging on every assigned GPU
+GpuOption = Annotated[
+    bool,
+    typer.Option('--gpu', help='Run alignment and averaging on every assigned GPU (requires stamp[gpu] dependencies).')
+]
+
 # PlotsOption: write plots
 PlotsOption = Annotated[
     bool,

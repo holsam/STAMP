@@ -13,7 +13,7 @@ from stamp.classify.frames import azimuth_matrix, rotate_density
 from stamp.identify.decoy_check import evaluate_decoy_control
 from stamp.identify.fit import rank_candidates
 from stamp.identify.panel import load_candidate_panel
-from stamp.identify.register import register_score
+from stamp.identify.register import register_score, register_scores
 from stamp.identify.simulate import simulate_density
 from stamp.schemas.particles import OrientationPrior
 from stamp.utils.mrc import new_mrc
@@ -107,6 +107,15 @@ class TestRegister:
         tilted = rotate_density(candidate, Rotation.from_euler('x', 70, degrees=True).as_matrix())
         assert register_score(tilted, candidate, OrientationPrior.NORMAL, n_local=1) < 0.7
         assert register_score(tilted, candidate, OrientationPrior.NONE, n_rotations=800) > 0.85
+
+    # test_register_scores_matches_one_by_one: classes scored together, with mixed priors, match scoring each alone
+    def test_register_scores_matches_one_by_one(self) -> None:
+        candidate = asymmetric_object(_REGISTER_BOX, 1)
+        averages = [rotate_density(candidate, Rotation.random(random_state=5).as_matrix()), asymmetric_object(_REGISTER_BOX, 2), -rotate_density(candidate, azimuth_matrix(40.0))]
+        priors = [OrientationPrior.NONE, OrientationPrior.NONE, OrientationPrior.NORMAL]
+        together = register_scores(averages, candidate, priors, n_rotations=400, n_local=20)
+        alone = [register_score(a, candidate, p, n_rotations=400, n_local=20) for a, p in zip(averages, priors)]
+        assert np.allclose(together, alone, atol=1e-4)
 
 # TestSimulate: class containing unit tests for src/stamp/identify/simulate.py
 class TestSimulate:
