@@ -3,7 +3,7 @@ STAMP: array backend, numpy on the CPU or cupy on every assigned GPU
 '''
 
 # Import external dependencies
-import numpy as np
+import numpy as np, threading
 import scipy.fft as sfft
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -71,16 +71,29 @@ def rfftn(a: np.ndarray, *, axes: tuple[int, ...], workers: int = 1) -> np.ndarr
 def irfftn(a: np.ndarray, s: tuple[int, ...], *, axes: tuple[int, ...], workers: int = 1) -> np.ndarray:
     return sfft.irfftn(a, s=s, axes=axes, workers=workers) if _cupy is None else _cupy.fft.irfftn(a, s=s, axes=axes)
 
-# device_map: fn over items in item order (on GPU items go round-robin to every visible device with one host thread each, on the CPU they run in turn)
+# _bound: per-thread flag set while a thread is pinned to one device by device_map
+_bound = threading.local()
+
+# device_count: GPUs work can be spread over from this thread (1 on CPU or inside a device_map thread)
+def device_count() -> int:
+    if _cupy is None or getattr(_bound, 'active', False):
+        return 1
+    return _cupy.cuda.runtime.getDeviceCount()
+
+# device_map: fn over items in item order (on GPU items go round-robin to every visible device with one host thread each, run in turn on CPU or when already pinned to a device)
 def device_map[T, R](fn: Callable[[T], R], items: Sequence[T]) -> list[R]:
-    if _cupy is None or len(items) <= 1:
+    n_devices = min(device_count(), len(items))
+    if n_devices <= 1:
         return [fn(item) for item in items]
-    n_devices = min(_cupy.cuda.runtime.getDeviceCount(), len(items))
 
     # _run: every item assigned to one device, on that device
     def _run(device: int) -> list[tuple[int, R]]:
-        with _cupy.cuda.Device(device):
-            return [(i, fn(items[i])) for i in range(device, len(items), n_devices)]
+        _bound.active = True
+        try:
+            with _cupy.cuda.Device(device):
+                return [(i, fn(items[i])) for i in range(device, len(items), n_devices)]
+        finally:
+            _bound.active = False
 
     with ThreadPoolExecutor(n_devices) as pool:
         done = [pair for part in pool.map(_run, range(n_devices)) for pair in part]

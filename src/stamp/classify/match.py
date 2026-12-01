@@ -137,6 +137,17 @@ def shift_search(
         shift[rows] = xp.stack(xp.unravel_index(peaks[picked, choice], window), axis=1) - offset
     return best, shift, cc
 
+# align_filtered: best rotation and shift of particles already passed through filter_spectra
+def align_filtered(filtered: np.ndarray, spectra: np.ndarray, wedges: np.ndarray, bank: ReferenceBank, space: SearchSpace, *, top: int | None = None) -> Alignment:
+    scores, norms = rank_rotations(filtered, wedges, bank)
+    top = (len(bank) if len(bank) <= EXHAUSTIVE_BELOW else 5) if top is None else min(top, len(bank))
+    shortlist = xp.tile(xp.arange(top), (len(filtered), 1)) if top == len(bank) else xp.argsort(-scores, axis=1)[:, :top]
+    masked_norms = xp.take_along_axis(norms, shortlist, axis=1)
+    filtered_norms = xp.linalg.norm(filtered.reshape(len(filtered), -1), axis=1) + 1e-8
+    best, shift, cc = shift_search(spectra, filtered_norms, bank.spectra, shortlist, masked_norms, space.max_shift)
+    rotation_index = shortlist[xp.arange(len(best)), best]
+    return Alignment(asnumpy(rotation_index).astype(np.int64), asnumpy(shift), asnumpy(cc))
+
 # align_to_reference: best rotation and shift of every particle against one reference (stage one ranks rotations without shifts, stage two searches shifts for the `top` best)
 def align_to_reference(
     particles: np.ndarray,
@@ -150,11 +161,4 @@ def align_to_reference(
 ) -> Alignment:
     bank = reference_bank(reference, space.rotations, threads=threads) if bank is None else bank
     filtered, spectra = filter_spectra(particles, wedges, threads=threads)
-    scores, norms = rank_rotations(filtered, wedges, bank)
-    top = (len(bank) if len(bank) <= EXHAUSTIVE_BELOW else 5) if top is None else min(top, len(bank))
-    shortlist = xp.tile(xp.arange(top), (len(particles), 1)) if top == len(bank) else xp.argsort(-scores, axis=1)[:, :top]
-    masked_norms = xp.take_along_axis(norms, shortlist, axis=1)
-    filtered_norms = xp.linalg.norm(filtered.reshape(len(filtered), -1), axis=1) + 1e-8
-    best, shift, cc = shift_search(spectra, filtered_norms, bank.spectra, shortlist, masked_norms, space.max_shift)
-    rotation_index = shortlist[xp.arange(len(best)), best]
-    return Alignment(asnumpy(rotation_index).astype(np.int64), asnumpy(shift), asnumpy(cc))
+    return align_filtered(filtered, spectra, xp.asarray(wedges), bank, space, top=top)

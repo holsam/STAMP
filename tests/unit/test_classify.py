@@ -19,12 +19,12 @@ from stamp.utils.rotation import quaternion_from_reference_to, quaternion_to_mat
 from stamp.classify.features import azimuthal_magnitudes, build_feature_matrix, cylindrical_bins, rotational_average
 from stamp.classify.frames import azimuth_degrees, azimuth_matrix, flip_matrix, rotate_density, rotation_to_quaternion
 from stamp.classify.halves import express_in_frame_of_a, run_polish_by_half
-from stamp.classify.match import align_to_reference, half_wedges, rank_rotations, reference_bank, shift_phases, wedge_filter, windowed_correlation
+from stamp.classify.match import align_filtered, align_to_reference, half_wedges, rank_rotations, reference_bank, shift_phases, wedge_filter, windowed_correlation
 from stamp.classify.merge import half_split_ceilings, merge_groups, pair_thresholds, pairwise_similarity
 from stamp.classify.null import null_bar, null_threshold
 from stamp.classify.polish import PolishConfig, run_polish
 from stamp.classify.prepare import fourier_bin, normalise, prepare_particle, soft_mask, working_box
-from stamp.classify.references import align_store, hard_assign, rebuild_references, score_against_refs
+from stamp.classify.references import align_store, align_store_many, hard_assign, rebuild_references, score_against_refs
 from stamp.classify.search import rotated_bank, search_space
 from stamp.classify.shfeatures import build_sh_feature_matrix, sh_power
 from stamp.classify.spherical import fit_matrix, lm_pairs, real_sh_basis, sphere_grid
@@ -1022,7 +1022,7 @@ class TestReferences:
         space = search_space(OrientationPrior.NORMAL, _REF_BOX, angular_step_degrees=15.0, shift_range_voxels=2)
         checkpoint = tmp_path / 'scores' / 'ref00.npz'
         first = align_store(data.store, reference, space, batch_size=8, checkpoint=checkpoint)
-        monkeypatch.setattr('stamp.classify.references.align_to_reference', lambda *args, **kwargs: pytest.fail('aligned again'))
+        monkeypatch.setattr('stamp.classify.references.align_filtered', lambda *args, **kwargs: pytest.fail('aligned again'))
         again = align_store(data.store, reference, space, batch_size=8, checkpoint=checkpoint)
         assert np.array_equal(first.rotation_index, again.rotation_index) and np.allclose(first.cc, again.cc)
         monkeypatch.undo()
@@ -1041,9 +1041,9 @@ class TestReferences:
         last = list(data.store.volumes.batch_indices(8))[-1]
         arrays['done'][last] = False
         np.savez(checkpoint, **arrays)
-        real = align_to_reference
+        real = align_filtered
         calls = []
-        monkeypatch.setattr('stamp.classify.references.align_to_reference', lambda *args, **kwargs: calls.append(1) or real(*args, **kwargs))
+        monkeypatch.setattr('stamp.classify.references.align_filtered', lambda *args, **kwargs: calls.append(1) or real(*args, **kwargs))
         resumed = align_store(data.store, reference, space, batch_size=8, checkpoint=checkpoint)
         assert len(calls) == 1 and np.array_equal(full.rotation_index, resumed.rotation_index)
 
@@ -1055,6 +1055,17 @@ class TestReferences:
         scores = score_against_refs(data.store, objects, space, checkpoint_dir=tmp_path / 'scores')
         assert sorted(path.name for path in (tmp_path / 'scores').glob('*.npz')) == ['ref00.npz', 'ref01.npz']
         assert scores.cc.shape == (2, len(data.store))
+
+    # test_align_store_many_matches_one_reference_at_a_time: one pass over the store gives the same poses as one pass per reference
+    def test_align_store_many_matches_one_reference_at_a_time(self, tmp_path: Path) -> None:
+        objects = [asymmetric_object(_REF_BOX, 1), asymmetric_object(_REF_BOX, 2)]
+        data = synthetic_set(tmp_path, objects, OrientationPrior.NORMAL, 20, seed=5)
+        space = search_space(OrientationPrior.NORMAL, _REF_BOX, angular_step_degrees=30.0, shift_range_voxels=1)
+        together = align_store_many(data.store, objects, space, batch_size=7)
+        for reference, result in zip(objects, together):
+            alone = align_store(data.store, reference, space, batch_size=7)
+            assert np.array_equal(result.rotation_index, alone.rotation_index) and np.array_equal(result.shift, alone.shift)
+            assert np.allclose(result.cc, alone.cc)
 
 # TestSearch: class containing unit tests for per-prior alignment search space
 class TestSearch:
