@@ -29,7 +29,7 @@ from stamp.classify.search import rotated_bank, search_space
 from stamp.classify.shfeatures import build_sh_feature_matrix, sh_power
 from stamp.classify.spherical import fit_matrix, lm_pairs, real_sh_basis, sphere_grid
 from stamp.classify.store import ParticleStore, build_store
-from stamp.classify.wedge import apply_wedge, box_wedge, observed_directions
+from stamp.classify.wedge import apply_wedge, box_wedge, box_wedges, observed_directions
 from stamp.schemas.particles import HalfSet, OrientationPrior, Particle
 from stamp.classify.subvolumes import Subvolumes
 from synthetic import asymmetric_object, make_particle, rod_object, synthetic_set
@@ -799,6 +799,17 @@ class TestMatch:
         particle = apply_wedge(rotate_density(reference, space.rotations[target]), wedge)
         result = align_to_reference(particle[None], wedge[None], reference, space, top=5)
         assert result.rotation_index[0] == target and result.cc[0] > 0.95 and not result.shift.any()
+
+    # test_box_wedges_match_observed_directions: batched wedges equal the per-vector rule for every particle, including one without an orientation
+    def test_box_wedges_match_observed_directions(self) -> None:
+        rng = np.random.default_rng(4)
+        box = 15
+        orientations = [_random_orientation(rng) for _ in range(4)] + [None]
+        wedges = box_wedges(box, orientations, 60.0, 90.0)
+        freq = np.fft.fftfreq(box)
+        grid = np.stack(np.meshgrid(freq, freq, freq, indexing='ij'), axis=-1).reshape(-1, 3)
+        for wedge, orientation in zip(wedges, orientations):
+            assert np.array_equal(wedge.ravel() > 0, observed_directions(grid, orientation, 60.0, 90.0))
 
 # TestMerge: class containing unit tests for half-split ceilings, merging and phase-randomised null
 class TestMerge:
